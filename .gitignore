@@ -1,0 +1,8 @@
+node_modules/
+*.tgz
+*.log
+data/
+auto/
+*.db
+*.sqlite
+.DS_Store
