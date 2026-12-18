@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Moteur d'évolution (apprentissage des compétences et des préférences) (v1.1)",
+    "description": "Registre de compétences avec index vectoriel, correspondance des compétences avec chargement du corps à la demande, collecte des signaux de préférence et apprentissage inductif, métriques de réutilisation et diagnostic, plus importation et exportation de paquets de compétences."
+  }
+}

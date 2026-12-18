@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Suite (memory + tool router + evolution)",
+    "description": "One bundle, three independently switchable host plugins sharing a single auto/ data plane: memory v6.4, tool router v1.6, evolution engine v1.1. Coexists with any installed plugin and never takes them over."
+  }
+}

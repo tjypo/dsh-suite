@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Evolution Engine">
+  <defs>
+    <linearGradient id="eg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F2994A"/>
+      <stop offset="1" stop-color="#EB5757"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#eg)"/>
+  <path d="M14 48 C14 34 24 34 26 28 C28 20 38 18 40 28 C42 36 50 34 50 48" stroke="#fff" stroke-width="4" stroke-linecap="round" fill="none"/>
+  <circle cx="26" cy="28" r="4.5" fill="#fff"/>
+  <circle cx="40" cy="28" r="4.5" fill="#fff"/>
+  <path d="M32 52 L32 40 M27 44 L32 39 L37 44" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

@@ -1,8 +1,23 @@
+# node
 node_modules/
 *.tgz
 *.log
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+
+# runtime data (should never be committed)
 data/
 auto/
 *.db
-*.sqlite
+*.db-journal
+*.db-wal
+
+# os
 .DS_Store
+Thumbs.db
+
+# editor
+.idea/
+.vscode/
+*.swp

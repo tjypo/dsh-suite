@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Evolution Engine (v1.1)",
+    "description": "Skill registry with vector index, skill matching with on-demand body loading, preference signal collection and inductive learning, reuse metrics and diagnostics, plus skill package import and export."
+  }
+}

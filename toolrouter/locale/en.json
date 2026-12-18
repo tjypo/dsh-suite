@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tool Router & Context Manager (v1.6)",
+    "description": "Tool registry with vector index, two-stage screening (local pre-filter plus asynchronous online re-screen), tool-list and context-segment assembly, per-turn decision log, three-level miss recovery and pass-through mode."
+  }
+}

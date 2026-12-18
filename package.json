@@ -1,0 +1,75 @@
+{
+  "name": "@local/dsh-suite",
+  "version": "1.0.2",
+  "type": "module",
+  "description": "DSH 全家桶：记忆 v6.4 / 工具路由 v1.6 / 进化引擎 v1.1 三插件合装包",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./memory": "./memory/index.js",
+    "./toolrouter": "./toolrouter/index.js",
+    "./evolve": "./evolve/index.js",
+    "./memory/locale/*.json": "./memory/locale/*.json",
+    "./toolrouter/locale/*.json": "./toolrouter/locale/*.json",
+    "./evolve/locale/*.json": "./evolve/locale/*.json",
+    "./memory/icon": "./memory/icon.svg",
+    "./toolrouter/icon": "./toolrouter/icon.svg",
+    "./evolve/icon": "./evolve/icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings-plugins",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "shared",
+    "memory",
+    "toolrouter",
+    "evolve",
+    "bin",
+    "locale",
+    "icon.svg",
+    "config.schema.json",
+    "cordis.patch.yml"
+  ],
+  "bin": {
+    "dsh-auto": "./bin/dsh-auto.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "memory",
+    "tool-router",
+    "evolve",
+    "cordis"
+  ],
+  "license": "MIT",
+  "author": "tjypo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tjypo/dsh-suite.git"
+  },
+  "homepage": "https://github.com/tjypo/dsh-suite",
+  "bugs": {
+    "url": "https://github.com/tjypo/dsh-suite/issues"
+  }
+}

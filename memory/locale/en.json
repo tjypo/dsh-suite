@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Memory (v6.4)",
+    "description": "Four-layer memory store with retrieval and injection, change governance and audit, and session context compression. Single package, six modules: core / api / trace / graph / curator / compress."
+  }
+}

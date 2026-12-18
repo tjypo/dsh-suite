@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Evolutions-Engine (Fähigkeits- und Präferenzlernen) (v1.1)",
+    "description": "Fähigkeitsregister mit Vektorindex, Fähigkeitsabgleich mit bedarfsgesteuertem Laden des Textkörpers, Erfassung von Präferenzsignalen und induktives Lernen, Wiederverwendungsmetriken und Diagnose sowie Import und Export von Fähigkeitspaketen."
+  }
+}

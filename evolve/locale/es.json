@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Motor de evolución (aprendizaje de habilidades y preferencias) (v1.1)",
+    "description": "Registro de habilidades con índice vectorial, coincidencia de habilidades con carga de cuerpo bajo demanda, recopilación de señales de preferencia y aprendizaje inductivo, métricas de reutilización y diagnóstico, además de importación y exportación de paquetes de habilidades."
+  }
+}

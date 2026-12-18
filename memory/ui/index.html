@@ -1,0 +1,1604 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH 记忆插件 · 记忆工作台</title>
+<!--
+  DSH 全家桶 —— 记忆插件界面（v1.0.3 五页分布式工作台）。
+
+  五个页面各自占满宽度，互不挤压：
+    第1页 记忆库   —— 左层级树 + 中条目流 + 右详情/溯源/一跳关联（可编辑、隔离、钉住、删除）
+    第2页 关系图谱 —— 全宽力导向画布（四类边着色）+ 筛选 + 节点抽屉
+    第3页 时间轴   —— 按天分组，原句 → 候选打分 → 写入层（溯源三段式）
+    第4页 治理     —— 待办六类 + 变更预检/执行 + 撤销栈 + 冻结
+    第5页 配置     —— 生效参数只读快照（真源仍是 cordis.patch.yml 与环境变量）
+
+  纪律（SPEC §6.4 通道安全四条，沿用未改）：
+    ① 渲染层不得直接访问文件系统 —— 本页只发 fetch，不碰 node/fs。
+    ② 只走白名单通道 `/api/dsh-suite/mem/<bare>`（通道侧已做 loopback + dsh-auth-* fail-closed）。
+    ③ 每个处理函数先模式校验 —— 通道侧 validate 失败返回 E_SCHEMA，本页只负责显示错误码。
+    ④ 只读角色下全部写按钮置灰（§6.2）—— 本页按 role 渲染 disabled，不靠后端兜底。
+
+  样式只用 token 变量并给出浅/深两套回退；不 require 任何 Harness Client 包。
+  布局为响应式：宽屏三栏，<1040px 折为单栏（树与详情折叠成抽屉式面板）。
+-->
+<style>
+:root {
+  --bg: #ffffff; --fg: #1f2328; --muted: #6b7280; --line: #d8dee4;
+  --accent: #2563eb; --danger: #b42318; --ok: #1a7f37; --warn: #9a6700;
+  --card: #f6f8fa; --chip: #eef2f6; --glow: rgba(37,99,235,.14);
+  --l1: #8250df; --l2: #2563eb; --l3: #1a7f37; --l4: #9a6700;
+  --syn: #2563eb; --dep: #1a7f37; --con: #b42318; --pro: #9a6700;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --line: #30363d;
+    --accent: #58a6ff; --danger: #ff7b72; --ok: #3fb950; --warn: #d29922;
+    --card: #161b22; --chip: #21262d; --glow: rgba(88,166,255,.16);
+    --l1: #bc8cff; --l2: #58a6ff; --l3: #3fb950; --l4: #d29922;
+    --syn: #58a6ff; --dep: #3fb950; --con: #ff7b72; --pro: #d29922;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+header {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--card);
+  position: sticky; top: 0; z-index: 30;
+}
+h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; letter-spacing: .2px; }
+h3 { font-size: 12px; margin: 14px 0 6px; font-weight: 600; color: var(--muted); letter-spacing: .6px; text-transform: uppercase; }
+nav { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }
+nav button {
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+  padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 13px; display: flex; gap: 6px; align-items: center;
+}
+nav button .no { font-size: 11px; opacity: .55; font-family: ui-monospace, Consolas, monospace; }
+nav button[aria-selected="true"] { background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); }
+nav button[aria-selected="true"] .no { opacity: .8; }
+nav button:disabled { opacity: .45; cursor: not-allowed; }
+main { padding: 16px 18px 40px; }
+section[hidden] { display: none; }
+
+/* ── 三栏骨架 ── */
+.split { display: grid; grid-template-columns: 232px minmax(0,1fr) 392px; gap: 14px; align-items: start; }
+.split.narrow-right { grid-template-columns: 232px minmax(0,1fr) 320px; }
+@media (max-width: 1240px) { .split, .split.narrow-right { grid-template-columns: 200px minmax(0,1fr) 330px; } }
+@media (max-width: 1040px) { .split, .split.narrow-right { grid-template-columns: minmax(0,1fr); } }
+.pane { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
+.pane.soft { background: var(--card); }
+.pane-hd { padding: 9px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.pane-hd b { color: var(--fg); font-size: 13px; font-weight: 600; }
+.pane-bd { padding: 10px 12px; }
+.pane-bd.flush { padding: 0; }
+.sticky-top { position: sticky; top: 60px; }
+.scroll { max-height: calc(100vh - 190px); overflow: auto; }
+
+/* ── 树 ── */
+.tree { list-style: none; margin: 0; padding: 6px; }
+.tree li button {
+  width: 100%; display: flex; align-items: center; gap: 7px; padding: 7px 9px; margin-bottom: 2px;
+  border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--fg);
+  cursor: pointer; font: inherit; font-size: 13px; text-align: left;
+}
+.tree li button:hover { background: var(--chip); }
+.tree li button[aria-selected="true"] { background: var(--chip); border-color: var(--line); font-weight: 600; }
+.tree .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.tree .cnt { margin-left: auto; font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted); }
+.mini { display: flex; gap: 4px; flex-wrap: wrap; padding: 0 10px 10px; }
+.mini button {
+  border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+  font-size: 11px; padding: 3px 8px; border-radius: 12px; cursor: pointer;
+}
+.mini button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ── 条目卡 ── */
+.cards { display: flex; flex-direction: column; }
+.ncard {
+  padding: 11px 13px; border-bottom: 1px solid var(--line); cursor: pointer; position: relative;
+  border-left: 3px solid transparent;
+}
+.ncard:hover { background: var(--chip); }
+.ncard[aria-selected="true"] { background: var(--glow); border-left-color: var(--accent); }
+.ncard .top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.ncard .txt { font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ncard .sub { margin-top: 5px; font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 10px;
+  background: var(--chip); color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace;
+}
+.badge.l1 { color: var(--l1); } .badge.l2 { color: var(--l2); } .badge.l3 { color: var(--l3); } .badge.l4 { color: var(--l4); }
+.badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.bad { color: var(--danger); }
+.badge.solid { background: var(--accent); color: #fff; border-color: var(--accent); }
+.chip {
+  display: inline-block; padding: 1px 7px; border-radius: 10px;
+  background: var(--chip); color: var(--muted); font-size: 12px; margin-right: 4px;
+}
+.chip.active { color: var(--ok); } .chip.gray { color: var(--warn); } .chip.quarantine { color: var(--danger); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.err { color: var(--danger); } .ok { color: var(--ok); } .muted { color: var(--muted); }
+
+/* ── 表单 ── */
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 9px; }
+label.lb { color: var(--muted); font-size: 12px; min-width: 56px; }
+select, input[type="text"], input[type="search"], input[type="number"], textarea {
+  border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px;
+  background: var(--bg); color: var(--fg); font: inherit; font-size: 13px;
+}
+input[type="search"] { width: 100%; }
+textarea { width: 100%; min-height: 96px; resize: vertical; line-height: 1.55; }
+input[type="range"] { width: 120px; }
+button.act {
+  border: 1px solid var(--line); background: var(--accent); color: #fff;
+  padding: 5px 12px; border-radius: 7px; cursor: pointer; font-size: 13px; white-space: nowrap;
+}
+button.act.ghost { background: var(--bg); color: var(--fg); }
+button.act.danger { background: var(--danger); border-color: var(--danger); }
+button.act.sm { padding: 3px 9px; font-size: 12px; }
+button.act:disabled { opacity: .4; cursor: not-allowed; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); margin-top: 12px; }
+
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+pre {
+  background: var(--card); border: 1px solid var(--line); border-radius: 7px;
+  padding: 10px; overflow: auto; max-height: 360px; font-size: 11.5px; margin: 0; line-height: 1.5;
+}
+.kv { display: grid; grid-template-columns: 92px minmax(0,1fr); gap: 4px 10px; font-size: 12.5px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; word-break: break-all; }
+.empty { padding: 26px 14px; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* ── 图谱 ── */
+.graph-wrap { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 0; height: calc(100vh - 168px); min-height: 460px; }
+@media (max-width: 1040px) { .graph-wrap { grid-template-columns: minmax(0,1fr); height: auto; } }
+#graph { width: 100%; height: 100%; display: block; cursor: grab; background:
+  radial-gradient(circle at 30% 20%, var(--glow), transparent 55%); }
+#graph.panning { cursor: grabbing; }
+.gside { border-left: 1px solid var(--line); overflow: auto; padding: 10px 12px; }
+@media (max-width: 1040px) { .gside { border-left: 0; border-top: 1px solid var(--line); max-height: 340px; } }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+.legend i { display: inline-block; width: 14px; height: 2px; margin-right: 4px; vertical-align: middle; }
+
+/* ── 时间轴 ── */
+.tl { position: relative; padding-left: 22px; }
+.tl::before { content: ""; position: absolute; left: 6px; top: 4px; bottom: 4px; width: 2px; background: var(--line); }
+.tl-day { margin: 6px 0 10px; }
+.tl-day > .hd { display: flex; align-items: center; gap: 8px; margin-left: -22px; margin-bottom: 8px; }
+.tl-day > .hd .d { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; font-weight: 600; }
+.turn { position: relative; margin-bottom: 10px; }
+.turn::before {
+  content: ""; position: absolute; left: -19px; top: 11px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--glow);
+}
+.turn .box { border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; background: var(--card); cursor: pointer; }
+.turn .box:hover { border-color: var(--accent); }
+.chain { display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+.chain .step { flex: 1 1 150px; border: 1px dashed var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; background: var(--bg); }
+.chain .step b { display: block; font-size: 10.5px; color: var(--muted); letter-spacing: .5px; margin-bottom: 3px; font-weight: 600; }
+.chain .arrow { align-self: center; color: var(--muted); font-size: 12px; }
+
+/* ── 其他 ── */
+#toast {
+  position: fixed; right: 18px; bottom: 18px; padding: 10px 14px; border-radius: 9px;
+  background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 22px rgba(0,0,0,.2);
+  max-width: 520px; font-size: 13px; z-index: 60;
+}
+#toast[hidden] { display: none; }
+#toast.err { border-color: var(--danger); color: var(--danger); }
+.spin { color: var(--muted); font-size: 12px; }
+.gate { border-left: 3px solid var(--warn); background: var(--chip); padding: 7px 10px; border-radius: 0 7px 7px 0; font-size: 12.5px; margin-bottom: 8px; }
+.gate.bad { border-left-color: var(--danger); }
+.tabs-line { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
+.tabs-line button {
+  border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+  padding: 4px 10px; border-radius: 14px; font-size: 12px; cursor: pointer;
+}
+.tabs-line button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; align-items: start; }
+.kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.kpi .c { border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; background: var(--card); }
+.kpi .c b { display: block; font-size: 19px; font-family: ui-monospace, Consolas, monospace; font-weight: 600; letter-spacing: -.5px; }
+.kpi .c span { font-size: 11.5px; color: var(--muted); }
+.hr { height: 1px; background: var(--line); margin: 12px 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>DSH 记忆工作台</h1>
+  <span id="health-chip" class="chip">加载中…</span>
+  <span id="role-chip" class="chip">role: -</span>
+  <nav id="tabs" role="tablist"></nav>
+</header>
+
+<main>
+
+  <!-- ══ 第0页 概览（L1-1.4）：一屏回答"系统是否健康、今天做了什么" ══════ -->
+  <section id="page-over" role="tabpanel">
+    <div class="kpi" id="over-kpi"><div class="c"><b>—</b><span>读取中</span></div></div>
+    <div class="grid2" style="margin-top:10px">
+      <div class="pane">
+        <div class="pane-hd"><b>记忆分层</b><span class="muted" id="over-layer-sub">—</span></div>
+        <div class="pane-bd" id="over-layer"><div class="empty">读取中…</div></div>
+      </div>
+      <div class="pane">
+        <div class="pane-hd"><b>今日复筛</b>
+          <button class="act ghost sm" id="over-to-dec" style="margin-left:auto">看明细</button></div>
+        <div class="pane-bd" id="over-dec"><div class="empty">读取中…</div></div>
+      </div>
+      <div class="pane">
+        <div class="pane-hd"><b>档位命中</b><span class="muted" id="over-tier-sub">—</span></div>
+        <div class="pane-bd" id="over-tier"><div class="empty">读取中…</div></div>
+      </div>
+    </div>
+    <div class="pane" style="margin-top:10px">
+      <div class="pane-hd"><b>待处理</b>
+        <button class="act ghost sm" id="over-to-gov" style="margin-left:auto">去治理</button></div>
+      <div class="pane-bd" id="over-todo"><div class="empty">读取中…</div></div>
+    </div>
+  </section>
+
+  <!-- ══ 第1页 记忆库 ══════════════════════════════════════════════════ -->
+  <section id="page-lib" role="tabpanel" hidden>
+    <div class="split">
+      <div class="pane soft sticky-top">
+        <div class="pane-hd"><b>层级</b><span class="mono muted" id="lib-total">-</span></div>
+        <ul class="tree" id="lib-tree"></ul>
+        <div class="pane-hd" style="border-top:1px solid var(--line);border-bottom:0">状态</div>
+        <div class="mini" id="lib-status"></div>
+        <div class="pane-hd" style="border-top:1px solid var(--line);border-bottom:0">视图</div>
+        <div class="pane-bd" style="padding-top:0">
+          <label class="lb" style="display:block;margin-bottom:4px">检索（正文 / 标签 / mem_id）</label>
+          <input id="lib-q" type="search" placeholder="输入关键词即时过滤…">
+          <div class="row" style="margin:8px 0 0">
+            <label class="lb">每页</label>
+            <input id="lib-limit" type="number" value="200" min="1" max="500" style="width:76px">
+            <button class="act ghost sm" id="lib-refresh">重读</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane">
+        <div class="pane-hd"><b id="lib-list-title">记忆条目</b><span id="lib-list-sub" class="muted"></span><button class="act ghost sm" id="lib-more" hidden>加载更多</button></div>
+        <div class="pane-bd flush scroll"><div class="cards" id="lib-cards"><div class="empty">加载中…</div></div></div>
+      </div>
+
+      <div class="pane sticky-top" id="lib-detail">
+        <div class="pane-hd"><b>条目详情</b><span class="mono muted" id="lib-detail-id">未选中</span></div>
+        <div class="pane-bd scroll" id="lib-detail-bd"><div class="empty">从左侧列表选一条记忆</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 第2页 关系图谱 ════════════════════════════════════════════════ -->
+  <section id="page-graph" role="tabpanel" hidden>
+    <div class="pane">
+      <div class="pane-hd" style="flex-wrap:wrap;gap:10px">
+        <b>关系图谱</b>
+        <span class="muted mono" id="graph-stat">-</span>
+        <span class="legend" style="margin-left:auto">
+          <span><i style="background:var(--syn)"></i>同义</span>
+          <span><i style="background:var(--dep)"></i>依赖</span>
+          <span><i style="background:var(--con)"></i>冲突</span>
+          <span><i style="background:var(--pro)"></i>候选升级</span>
+        </span>
+        <label class="lb" style="margin:0">层</label>
+        <select id="g-layer"><option value="">全部</option><option>L1</option><option>L2</option><option>L3</option><option>L4</option></select>
+        <label class="lb" style="margin:0">边</label>
+        <select id="g-type"><option value="">全部</option><option value="synonym">同义</option><option value="depends">依赖</option><option value="conflict">冲突</option><option value="promote_candidate">候选升级</option></select>
+        <label class="lb" style="margin:0">风险≥</label>
+        <input id="g-risk" type="range" min="0" max="100" value="0">
+        <span class="mono muted" id="g-risk-v">0</span>
+        <button class="act ghost sm" id="g-relayout">重新布局</button>
+        <button class="act ghost sm" id="g-rebuild">重建关系</button>
+        <button class="act ghost sm" id="g-reload">重读</button>
+      </div>
+      <div class="graph-wrap">
+        <svg id="graph" viewBox="0 0 1200 720" preserveAspectRatio="xMidYMid meet"></svg>
+        <div class="gside">
+          <h3 style="margin-top:0">节点详情</h3>
+          <div id="g-detail"><div class="empty" style="padding:14px 4px">点一个节点</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 第3页 时间轴 ══════════════════════════════════════════════════ -->
+  <section id="page-timeline" role="tabpanel" hidden>
+    <div class="split narrow-right">
+      <div class="pane soft sticky-top">
+        <div class="pane-hd"><b>筛选</b></div>
+        <div class="pane-bd">
+          <label class="lb" style="display:block;margin-bottom:4px">会话 ID</label>
+          <input id="tl-session" type="text" placeholder="留空=全部" style="width:100%">
+          <div class="row" style="margin-top:8px">
+            <label class="lb">条数</label>
+            <input id="tl-limit" type="number" value="120" min="1" max="500" style="width:76px">
+          </div>
+          <button class="act ghost sm" id="tl-refresh">重读</button>
+          <div class="hr"></div>
+          <div class="muted" style="font-size:12px">时间轴回答三件事：这条记忆是哪一轮产生的、当时命中多少候选、最后写进了哪一层。</div>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="pane-hd"><b>记忆成长时间轴</b><span class="muted" id="tl-sub"></span></div>
+        <div class="pane-bd scroll"><div class="tl" id="tl-list"><div class="empty">加载中…</div></div></div>
+      </div>
+      <div class="pane sticky-top">
+        <div class="pane-hd"><b>轮次明细</b><span class="mono muted" id="tl-detail-id">未选中</span></div>
+        <div class="pane-bd scroll" id="tl-detail"><div class="empty">点一条轮次看候选与过滤原因</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 第4页 治理 ═══════════════════════════════════════════════════ -->
+  <section id="page-gov" role="tabpanel" hidden>
+    <div class="kpi" id="gov-kpi"></div>
+    <div class="grid2">
+      <div class="pane">
+        <div class="pane-hd"><b>治理待办</b><span class="muted mono" id="todo-count">-</span>
+          <button class="act ghost sm" id="todo-refresh" style="margin-left:auto">刷新</button></div>
+        <div class="pane-bd">
+          <div class="tabs-line" id="todo-tabs"></div>
+          <div class="scroll" style="max-height:calc(100vh - 320px)" id="todo-bd"><div class="empty">加载中…</div></div>
+        </div>
+      </div>
+
+      <div class="pane">
+        <div class="pane-hd"><b>变更预检 / 执行</b><span class="muted">先算后做</span></div>
+        <div class="pane-bd">
+          <div class="row"><label class="lb">动作</label>
+            <select id="ch-act">
+              <option value="edit">edit 改正文</option>
+              <option value="quarantine">quarantine 隔离</option>
+              <option value="protect">protect 钉住保护</option>
+              <option value="deprecate">deprecate 废弃</option>
+              <option value="promote">promote 升级层</option>
+              <option value="merge">merge 合并</option>
+              <option value="split">split 拆分</option>
+              <option value="restore">restore 恢复</option>
+              <option value="delete">delete 物理删除</option>
+            </select>
+          </div>
+          <div class="row"><label class="lb">目标</label><input id="ch-target" type="text" placeholder="mem_id" style="flex:1"></div>
+          <textarea id="ch-content" placeholder="edit/merge 时填新正文；其它动作可留空"></textarea>
+          <div class="row" style="margin-top:8px">
+            <button class="act ghost" id="ch-preview">预检</button>
+            <button class="act" id="ch-apply" disabled>执行</button>
+          </div>
+          <div id="ch-out"><div class="muted" style="font-size:12px">预检返回差异、影响范围与闸门，执行时带 confirmLevel 与 expectedHash。</div></div>
+        </div>
+      </div>
+
+      <div class="pane">
+        <div class="pane-hd"><b>撤销栈</b><span class="muted mono" id="ops-size">-</span>
+          <button class="act ghost sm" id="ops-refresh" style="margin-left:auto">刷新</button></div>
+        <div class="pane-bd flush"><div id="ops-bd"><div class="empty">加载中…</div></div></div>
+      </div>
+
+      <div class="pane">
+        <div class="pane-hd"><b>自动晋升</b><span class="muted">灰度达标即提升到 L2</span>
+          <button class="act ghost sm" id="ap-dry" style="margin-left:auto">预览</button>
+          <button class="act sm" id="ap-run">执行</button></div>
+        <div class="pane-bd" id="ap-out"><div class="muted" style="font-size:12px;line-height:1.7">
+          只挑「观察复核」里 auto_ready 的条目（灰度轮次达标 + 无冲突 + 风险低于阈值），每次最多 3 条；
+          每条都走 promote 同一条写路径，可在撤销栈逐条回退。</div></div>
+      </div>
+
+      <div class="pane">
+        <div class="pane-hd"><b>运行态</b><span class="muted">冻结 / 写入 / 图谱模块</span></div>
+        <div class="pane-bd" id="gov-state"><div class="empty">读取中…</div></div>
+      </div>
+
+      <div class="pane" style="grid-column:1/-1">
+        <div class="pane-hd"><b>配置建议（双签）</b><span class="muted mono" id="adv-count">-</span>
+          <button class="act ghost sm" id="adv-refresh" style="margin-left:auto">刷新</button></div>
+        <div class="pane-bd" id="adv-bd"><div class="empty">加载中…</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ 第5页 配置 ═══════════════════════════════════════════════════ -->
+  <section id="page-conf" role="tabpanel" hidden>
+    <div class="grid2">
+      <div class="pane">
+        <div class="pane-hd"><b>生效参数（只读快照）</b>
+          <button class="act ghost sm" id="conf-reload" style="margin-left:auto">重读 health</button></div>
+        <div class="pane-bd" id="conf-kv"><div class="empty">读取中…</div></div>
+      </div>
+      <div class="pane">
+        <div class="pane-hd"><b>真源与改法</b><span class="muted">改这里才持久</span></div>
+        <div class="pane-bd">
+          <div class="muted" style="font-size:12.5px;line-height:1.7">
+            本页只能看不能改 —— 生效值来自包内 <span class="mono">cordis.patch.yml</span>（bundle patch 才是实际配置源）与环境变量；
+            界面没有写配置的通道，硬加会破坏「渲染层只发 fetch、通道白名单十条」的纪律。
+          </div>
+          <div class="hr"></div>
+          <div class="kv">
+            <dt>模块开关</dt><dd class="mono">modules: trace / graph / curator / compress</dd>
+            <dt>写入开关</dt><dd class="mono">console.writeEnabled</dd>
+            <dt>快路径</dt><dd class="mono">fastpath.enabled</dd>
+            <dt>模型通道</dt><dd class="mono">DSH_SUITE_API_BASE / MODEL / THINKING</dd>
+            <dt>密钥引用</dt><dd class="mono">.dsh/.credentials.yaml → refs</dd>
+          </div>
+          <div class="hr"></div>
+          <div class="muted" style="font-size:12px">
+            打开图谱要先有边：<span class="mono">modules.graph=true</span> 才会算 relations.json；
+            要看到内容得先有写入：<span class="mono">console.writeEnabled=true</span>。两项都改完必须重启 DSH 桌面端才生效。
+          </div>
+        </div>
+      </div>
+      <div class="pane" style="grid-column:1/-1">
+        <div class="pane-hd"><b>health 原始返回</b><span class="muted mono" id="conf-raw-at">-</span></div>
+        <div class="pane-bd"><pre id="conf-raw">—</pre></div>
+      </div>
+    </div>
+  </section>
+
+<!-- ══ 第6页 决策（L1-1.4）：复筛补偿流水与质量指标，只读 ══════════════ -->
+  <section id="page-dec" role="tabpanel" hidden>
+    <div class="kpi" id="dec-kpi"><div class="c"><b>—</b><span>读取中</span></div></div>
+    <div class="pane" style="margin-top:10px">
+      <div class="pane-hd"><b>复筛补偿流水</b><span class="muted" id="dec-sub">—</span></div>
+      <div class="pane-bd" id="dec-bd"><div class="empty">读取中…</div></div>
+    </div>
+  </section>
+
+</main>
+
+<div id="toast" hidden></div>
+
+<script>
+'use strict'
+/* eslint-disable no-undef */
+
+// ── 通道表（与 api.js 的 CHANNELS 一一对应）──────────────────────────────────
+const CHANNELS = [
+  'mem:health', 'mem:nodes', 'mem:relations', 'mem:todos', 'mem:preview',
+  'mem:turns', 'mem:turnDetail', 'mem:decisions', 'mem:apply', 'mem:opsRecent', 'mem:opsUndo',
+  'mem:graphRebuild',
+]
+const WRITE_CHANNELS = new Set(['mem:apply', 'mem:opsUndo', 'mem:graphRebuild'])
+// §6.3 确认级别矩阵 13 键（未定义写操作取最高级别 2）
+const CONFIRM_MATRIX = {
+  merge: 2, split: 1, edit: 1, mark_observe: 1, unmark_observe: 1, deprecate: 1,
+  restore: 1, protect: 1, quarantine: 2, promote: 2, arbitrate: 2, delete: 2, batch: 2,
+}
+const ADMIN_ONLY = new Set(['delete', 'freeze', 'unfreeze'])
+const API = '/api/dsh-suite/mem'
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+))
+
+const LAYERS = [
+  ['L1', '全局画像', 'var(--l1)'],
+  ['L2', '全局规则', 'var(--l2)'],
+  ['L3', '项目约定', 'var(--l3)'],
+  ['L4', '工作日志', 'var(--l4)'],
+]
+const LAYER_NAME = Object.fromEntries(LAYERS.map(([k, n]) => [k, n]))
+const STATUS_LABEL = { active: '生效', gray: '观察', quarantine: '隔离' }
+const EDGE_LABEL = { synonym: '同义', dependency: '依赖', conflict: '冲突', promote_candidate: '候选升级' }
+const EDGE_COLOR = { synonym: 'var(--syn)', dependency: 'var(--dep)', conflict: 'var(--con)', promote_candidate: 'var(--pro)' }
+const TODO_TABS = [
+  ['', '全部'], ['observe_review', '观察复核'], ['invalid_candidate', '失效候选'],
+  ['high_risk_review', '高危复核'], ['conflict_handle', '冲突处理'],
+  ['merge_candidate', '合并候选'], ['promote_candidate', '升级候选'],
+]
+
+/** 当前角色：默认 editor（§6.2 console.role_default）；URL ?role= 可覆盖（诊断用）。 */
+const ROLE = (new URLSearchParams(location.search).get('role') || 'editor').toLowerCase()
+const RANK = { viewer: 0, editor: 1, admin: 2 }
+const rank = (r) => (r in RANK ? RANK[r] : -1)
+// 写闸门有两道：角色 + 全局写开关。只看角色会让"写开关关着"时按钮仍是亮的，
+// 点下去才报 E_FROZEN——这正是用户看到的「冻结 false 却执行失败」。
+let HEALTH = null
+const canWrite = () => rank(ROLE) >= rank('editor')
+  && HEALTH?.write_enabled !== false
+  && HEALTH?.frozen !== true
+const isAdmin = () => rank(ROLE) >= rank('admin')
+
+let toastTimer = null
+function toast(msg, isErr) {
+  const el = $('toast')
+  el.textContent = msg
+  el.className = isErr ? 'err' : ''
+  el.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { el.hidden = true }, 5200)
+}
+
+/** 调一条通道。写通道必须 POST（RouteHost 对写通道只放行 POST）。 */
+async function call(channel, args = {}) {
+  // 通道名前缀即路由命名空间（mem / tr / ev）。
+  // 面板要同时看两处：记忆侧的注入决策（mem:decisions）与工具路由侧的复筛明细（tr:turns）。
+  const parts = String(channel).split(':')
+  const ns = parts.length > 1 ? parts[0] : 'mem'
+  const bare = parts.length > 1 ? parts.slice(1).join(':') : parts[0]
+  const url = `/api/dsh-suite/${ns}/${bare}`
+  // 一律 POST。宿主的 GET 分支只把 query 丢进 URL、不入 args（shared/web.js:123），
+  // 于是面板以前传的 limit / sessionId / turnId / lane 全部被静默丢掉——页面看起来
+  // 能读，读到的却永远是默认值。改成 POST + JSON body 后参数才真正到达校验层。
+  const init = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(args ?? {}),
+  }
+  const res = await fetch(url, init)
+  let j
+  try { j = await res.json() } catch { throw new Error(`HTTP ${res.status} 非 JSON`) }
+  if (!j.ok) {
+    const code = j.error?.code ?? 'E_INTERNAL'
+    const msg = j.error?.msg ?? ''
+    const err = new Error(`${code} ${msg}`.trim())
+    err.code = code
+    err.details = j.error?.details
+    throw err
+  }
+  return j.data
+}
+
+async function safe(label, fn) {
+  try { return await fn() } catch (e) {
+    toast(`${label}失败：${e.message}`, true)
+    return null
+  }
+}
+
+const fmtTime = (v) => {
+  let n = Number(v)
+  if (!n || !Number.isFinite(n)) return '—'
+  if (n < 1e12) n *= 1000
+  const d = new Date(n)
+  const p = (x) => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+const dayOf = (v) => {
+  let n = Number(v)
+  if (!n || !Number.isFinite(n)) return '未知日期'
+  if (n < 1e12) n *= 1000
+  const d = new Date(n)
+  const p = (x) => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+const shortHash = (h) => (h ? String(h).slice(0, 8) : '—')
+const pickTs = (r) => r?.updated_at ?? r?.created_at ?? r?.ts ?? r?.at ?? r?.time ?? 0
+
+// ── 页签（分布式五页）─────────────────────────────────────────────────────
+const PAGES = [
+  ['over', '概览'],
+  ['lib', '记忆库'],
+  ['graph', '关系图谱'],
+  ['timeline', '时间轴'],
+  ['dec', '决策'],
+  ['gov', '治理'],
+  ['conf', '配置'],
+]
+let currentPage = 'lib'
+function buildTabs() {
+  const nav = $('tabs')
+  PAGES.forEach(([id, label], i) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.setAttribute('role', 'tab')
+    b.dataset.page = id
+    b.innerHTML = `<span class="no">P${i + 1}</span><span>${esc(label)}</span>`
+    b.addEventListener('click', () => showPage(id))
+    nav.appendChild(b)
+  })
+}
+function showPage(id) {
+  currentPage = id
+  for (const [pid] of PAGES) $(`page-${pid}`).hidden = pid !== id
+  for (const b of document.querySelectorAll('#tabs button')) {
+    b.setAttribute('aria-selected', String(b.dataset.page === id))
+  }
+  const loaders = { over: loadOver, lib: loadLib, graph: loadGraph, timeline: loadTimeline, dec: loadDec, gov: loadGov, conf: loadConf }
+  loaders[id]?.()
+  try { history.replaceState(null, '', `?page=${id}`) } catch { /* file:// 下忽略 */ }
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 第0页 概览 / 第5页 决策（L1-1.4）
+//
+// 两页都只用既有十条只读通道（mem:health / mem:nodes / mem:todos / mem:turns），
+// 不新增通道、不发写请求 —— 面板保持「渲染层只发 fetch」的纪律。
+// ══════════════════════════════════════════════════════════════════════════
+
+/** 从轮次行聚合复筛指标：只有补偿行带 rescreen 明细，故指标口径限于复筛链路。 */
+function rescreenStat(rows) {
+  // 注意：tr:turns 的 items 是压缩视图——只有 rescreen_called 布尔与 budget_used，
+  // 没有 confidence / tokens / state_code。明细要用 tr:turnDetail 单独取，不能在这里假装有。
+  const s = { total: 0, calls: 0, compensation: 0, fast: 0, budgetSum: 0 }
+  for (const r of rows) {
+    if (!r) continue
+    s.total += 1
+    if (r.rescreen_called === true) s.calls += 1
+    if (r.compensation === true) s.compensation += 1
+    if (r.fast_path && typeof r.fast_path === 'object') s.fast += 1
+    s.budgetSum += Number(r.budget_used ?? 0) || 0
+  }
+  s.avgBudget = s.total ? Math.round(s.budgetSum / s.total) : 0
+  s.callRate = s.total ? Math.round((s.calls / s.total) * 1000) / 10 : 0
+  return s
+}
+
+const kpiHtml = (items) => items.map(([k, v]) => `<div class="c"><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('')
+
+async function loadOver() {
+  const [h, t, n, tr] = await Promise.all([
+    safe('读 health', () => call('mem:health')),
+    safe('读待办', () => call('mem:todos', { limit: 200 })),
+    safe('读条目', () => call('mem:nodes', { limit: 200 })),
+    safe('读复筛', () => call('tr:turns', { pageSize: 200 })),
+  ])
+  HEALTH = h
+  const todos = t?.todos ?? []
+  const nodes = n?.rows ?? n?.nodes ?? []
+  const rows = tr?.items ?? []
+  const today = dayOf(Date.now())
+  const todayRows = rows.filter((r) => dayOf(pickTs(r)) === today)
+  const stat = rescreenStat(todayRows)
+
+  // 项目域：一个工作区一个域，显示目录名比显示 p_xxxx 直观
+  const wsName = String(h?.domain_workspace ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '—'
+
+  $('over-kpi').innerHTML = kpiHtml([
+    ['写入通道', h ? (h.frozen === true ? '已冻结' : (h.write_enabled === false ? '只读（写开关关）' : '可写')) : '不可达'],
+    ['项目域', h ? wsName : '—'],
+    ['记忆条目', nodes.length ? String(nodes.length) : (n?.total ?? '—')],
+    ['待办', String(todos.length)],
+    ['今日轮次', `${todayRows.length} / 复筛 ${stat.calls}`],
+  ])
+
+  // 分层：条数 + 占比条，一眼看出哪一层在膨胀或空转
+  const cnt = { L1: 0, L2: 0, L3: 0, L4: 0 }
+  for (const r of nodes) if (cnt[r.layer] !== undefined) cnt[r.layer] += 1
+  const total = Math.max(1, Object.values(cnt).reduce((a, b) => a + b, 0))
+  $('over-layer-sub').textContent = `${nodes.length} 条已加载`
+  $('over-layer').innerHTML = LAYERS.map(([k, label, color]) => {
+    const pct = Math.round((cnt[k] / total) * 100)
+    return `<div style="margin:6px 0">
+      <div style="display:flex;justify-content:space-between;font-size:12.5px">
+        <span>${esc(k)} ${esc(label)}</span><span class="mono">${cnt[k]}</span></div>
+      <div style="height:6px;background:var(--line);border-radius:4px;overflow:hidden">
+        <div style="width:${pct}%;height:100%;background:${color}"></div></div>
+    </div>`
+  }).join('')
+
+  $('over-dec').innerHTML = stat.total === 0
+    ? '<div class="empty">今天还没有轮次记录</div>'
+    : `<div class="kv">
+        <dt>轮次</dt><dd class="mono">${stat.total}</dd>
+        <dt>复筛调用</dt><dd class="mono">${stat.calls}（${stat.callRate}%）</dd>
+        <dt>补偿行</dt><dd class="mono">${stat.compensation}</dd>
+        <dt>快答轮</dt><dd class="mono">${stat.fast}</dd>
+        <dt>平均预算</dt><dd class="mono">${stat.avgBudget}</dd>
+      </div>`
+
+  $('over-todo').innerHTML = todos.length === 0
+    ? '<div class="empty">没有待办</div>'
+    : `<table><thead><tr><th>类型</th><th>条目</th><th>原因</th></tr></thead><tbody>
+        ${todos.slice(0, 5).map((x) => `<tr>
+          <td>${esc(x.kind ?? '—')}</td>
+          <td class="mono">${esc(x.mem_id ?? '—')}</td>
+          <td>${esc(x.reason ?? '—')}</td>
+        </tr>`).join('')}</tbody></table>
+        ${todos.length > 5 ? `<div class="muted" style="padding:6px 2px">另有 ${todos.length - 5} 项，去治理页看全部</div>` : ''}`
+
+  $('over-to-dec').onclick = () => showPage('dec')
+  $('over-to-gov').onclick = () => showPage('gov')
+
+  // 档位命中（P0）：三档各跑了多少轮、其中真有工具调用的比例。
+  // 数据源是工具路由侧 state/tier-stats.json（经 mem:health 并入），按日归档、保留最近 3 天。
+  const tier = h?.tier ?? null
+  const tb = tier?.today ?? null
+  const sumRounds = tb ? ['chat', 'light', 'full'].reduce((a, k) => a + (Number(tb[k]?.rounds ?? 0) || 0), 0) : 0
+  if (!tb || sumRounds === 0) {
+    $('over-tier-sub').textContent = '暂无'
+    $('over-tier').innerHTML = '<div class="empty">还没有档位数据，完成一轮对话后这里会出现 chat / light / full 的命中率</div>'
+  } else {
+    const laneRow = (label, hint, b) => {
+      const rounds = Number(b?.rounds ?? 0) || 0
+      const withTool = Number(b?.withTool ?? 0) || 0
+      const pct = rounds ? Math.round((withTool / rounds) * 100) : 0
+      return `<div style="margin:6px 0">
+        <div style="display:flex;justify-content:space-between;font-size:12.5px">
+          <span>${esc(label)} <span class="muted">${esc(hint)}</span></span>
+          <span class="mono">${rounds} 轮 / ${pct}%</span></div>
+        <div style="height:6px;background:var(--line);border-radius:4px;overflow:hidden">
+          <div style="width:${pct}%;height:100%;background:var(--accent)"></div></div>
+      </div>`
+    }
+    const trendDays = Array.isArray(tier.trend) ? tier.trend.length : 1
+    $('over-tier-sub').textContent = `${tier.day ?? '—'} · 保留 ${tier.dayCount ?? trendDays} 天`
+    $('over-tier').innerHTML = [
+      laneRow('chat 闲聊', '应 0 工具', tb.chat),
+      laneRow('light 轻任务', '应 1 条', tb.light),
+      laneRow('full 复杂', '全链路', tb.full),
+    ].join('')
+  }
+}
+
+/** 记忆侧注入决策表（mem:decisions）。与复筛表分属两个数据源，不可混算。 */
+function decTable(dec) {
+  const rows = (dec?.rows ?? []).slice(-30).reverse()
+  if (!rows.length) return ''
+  return `<h3 style="margin-top:16px">最近注入决策（记忆侧）</h3>
+    <table><thead><tr><th>时间</th><th>轮次</th><th>快答档</th><th>注入</th><th>过滤</th><th>模型调用</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr>
+      <td>${esc(fmtTime(pickTs(r)))}</td>
+      <td class="mono">${esc(r.turn_id ?? '—')}</td>
+      <td>${esc(r.fast_path?.lane ?? '—')}</td>
+      <td class="mono">${esc(r.injected?.length ?? r.injected_count ?? 0)}</td>
+      <td class="mono">${esc(r.filtered?.length ?? r.filtered_count ?? 0)}</td>
+      <td class="mono">${esc(r.model_calls ?? '—')}</td>
+    </tr>`).join('')}</tbody></table>`
+}
+
+async function loadDec() {
+  const [d, dec] = await Promise.all([
+    safe('读复筛', () => call('tr:turns', { pageSize: 200 })),
+    safe('读注入决策', () => call('mem:decisions', { limit: 200 })),
+  ])
+  const rows = d?.items ?? []
+  const stat = rescreenStat(rows)
+  $('dec-kpi').innerHTML = kpiHtml([
+    ['轮次', String(stat.total)],
+    ['复筛调用', `${stat.calls}（${stat.callRate}%）`],
+    ['补偿行', String(stat.compensation)],
+    ['快答轮', String(stat.fast)],
+    ['平均预算', String(stat.avgBudget)],
+  ])
+  $('dec-sub').textContent = `${rows.length} 轮（工具路由侧最近一页）`
+  if (!rows.length) {
+    $('dec-bd').innerHTML = '<div class="empty">工具路由侧还没有决策行：先在 DSH 里跑一轮对话，再回来看。</div>' + decTable(dec)
+    return
+  }
+  $('dec-bd').innerHTML = `<table><thead><tr>
+      <th>时间</th><th>轮次</th><th>会话</th><th>复筛</th><th>快答</th><th>预算</th><th>补偿</th>
+    </tr></thead><tbody>
+    ${rows.slice(0, 100).map((r) => `<tr>
+        <td>${esc(fmtTime(pickTs(r)))}</td>
+        <td class="mono">${esc(r.turn_id ?? '—')}</td>
+        <td class="mono">${esc(String(r.session_id ?? '—').slice(0, 12))}</td>
+        <td>${r.rescreen_called === true ? '已调用' : '—'}</td>
+        <td>${esc(r.fast_path?.lane ?? r.fast_path?.category ?? '—')}</td>
+        <td class="mono">${esc(r.budget_used ?? 0)}</td>
+        <td>${r.compensation === true ? '是' : '—'}</td>
+      </tr>`).join('')}</tbody></table>` + decTable(dec)
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 第1页 记忆库
+// ══════════════════════════════════════════════════════════════════════════
+const libState = { rows: [], layer: '', status: '', q: '', selected: null, offset: 0 }
+
+function libCounts() {
+  const c = { total: libState.rows.length, L1: 0, L2: 0, L3: 0, L4: 0, active: 0, gray: 0, quarantine: 0 }
+  for (const r of libState.rows) {
+    if (c[r.layer] !== undefined) c[r.layer]++
+    if (c[r.status] !== undefined) c[r.status]++
+  }
+  return c
+}
+function renderLibTree() {
+  const c = libCounts()
+  const dbTotal = Number(HEALTH?.index_rows)
+  $('lib-total').textContent = Number.isFinite(dbTotal) && dbTotal > 0
+    ? `${dbTotal} 条 / 已载 ${c.total}`
+    : `${c.total} 条`
+  const ul = $('lib-tree')
+  ul.innerHTML = ''
+  const mk = (key, label, color, count) => {
+    const li = document.createElement('li')
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.setAttribute('aria-selected', String(libState.layer === key))
+    b.innerHTML = `<span class="dot" style="background:${color}"></span><span>${esc(label)}</span><span class="cnt">${count}</span>`
+    b.addEventListener('click', () => { libState.layer = key; renderLibTree(); renderLibCards() })
+    li.appendChild(b)
+    ul.appendChild(li)
+  }
+  mk('', '全部条目', 'var(--muted)', c.total)
+  for (const [k, n, color] of LAYERS) mk(k, `${k} ${n}`, color, c[k] ?? 0)
+
+  const box = $('lib-status')
+  box.innerHTML = ''
+  for (const [k, label] of [['', '全部'], ['active', '生效'], ['gray', '观察'], ['quarantine', '隔离']]) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.textContent = label + (k ? ` ${c[k] ?? 0}` : '')
+    b.setAttribute('aria-selected', String(libState.status === k))
+    b.addEventListener('click', () => { libState.status = k; renderLibTree(); renderLibCards() })
+    box.appendChild(b)
+  }
+}
+function renderLibCards() {
+  const q = libState.q.trim().toLowerCase()
+  const rows = libState.rows.filter((r) => {
+    if (libState.layer && r.layer !== libState.layer) return false
+    if (libState.status && r.status !== libState.status) return false
+    if (!q) return true
+    return [r.text, r.tags, r.mem_id, r.source_tag].join(' ').toLowerCase().includes(q)
+  })
+  $('lib-list-title').textContent = libState.layer ? `${libState.layer} ${LAYER_NAME[libState.layer]}` : '记忆条目'
+  // 页面只装得下一页，全库总数从 health.index_rows 拿：以前这里写的是 rows.length，
+  // 看起来"库里有 200 条"其实是"这一页 200 条"，第 201 条起根本看不到。
+  const dbTotal = Number(HEALTH?.index_rows ?? NaN)
+  const remain = Number.isFinite(dbTotal) ? Math.max(0, dbTotal - libState.rows.length) : 0
+  const moreBtn = $('lib-more')
+  if (moreBtn) {
+    moreBtn.hidden = remain <= 0
+    moreBtn.textContent = `加载更多（还有 ${remain}）`
+  }
+  $('lib-list-sub').textContent = Number.isFinite(dbTotal)
+    ? `命中 ${rows.length} / 已载 ${libState.rows.length} / 全库 ${dbTotal}`
+    : `命中 ${rows.length} / 已载 ${libState.rows.length}`
+  const wrap = $('lib-cards')
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="empty">没有条目。若实盘为空，先打开写入开关（第5页看真源）并重启 DSH。</div>`
+    return
+  }
+  wrap.innerHTML = rows.map((r) => {
+    const st = r.status === 'active' ? 'ok' : r.status === 'gray' ? 'warn' : 'bad'
+    const risk = Number(r.risk_profile ?? 0)
+    return `<div class="ncard" data-id="${esc(r.mem_id)}" aria-selected="${String(libState.selected === r.mem_id)}">
+      <div class="top">
+        <span class="badge ${esc(String(r.layer).toLowerCase())}">${esc(r.layer)} ${esc(LAYER_NAME[r.layer] ?? r.layer_name ?? '')}</span>
+        <span class="badge ${st}">${esc(STATUS_LABEL[r.status] ?? r.status)}</span>
+        ${r.protect_mark ? '<span class="badge">钉住</span>' : ''}
+        <span class="badge">risk ${risk}</span>
+        <span class="badge">#${esc(shortHash(r.hash))}</span>
+      </div>
+      <div class="txt">${esc(String(r.text ?? '').slice(0, 240)) || '<span class="muted">（空正文）</span>'}</div>
+      <div class="sub">
+        <span>${esc(r.mem_id)}</span>
+        <span>${esc(r.source_tag || '—')}</span>
+        <span>${esc(fmtTime(pickTs(r)))}</span>
+      </div>
+    </div>`
+  }).join('')
+  for (const el of wrap.querySelectorAll('.ncard')) {
+    el.addEventListener('click', () => selectLibNode(el.dataset.id))
+  }
+}
+
+async function selectLibNode(id) {
+  libState.selected = id
+  renderLibCards()
+  const r = libState.rows.find((x) => x.mem_id === id)
+  if (!r) return
+  $('lib-detail-id').textContent = r.mem_id
+  const rel = await safe('读关联', () => call('mem:relations', { nodes: [id], limit: 50 }))
+  const edges = rel?.edges ?? []
+  const other = (e) => (String(e.from) === String(id) ? e.to : e.from)
+  $('lib-detail-bd').innerHTML = `
+    <dl class="kv">
+      <dt>层级</dt><dd>${esc(r.layer)} ${esc(LAYER_NAME[r.layer] ?? '')}</dd>
+      <dt>状态</dt><dd>${esc(STATUS_LABEL[r.status] ?? r.status)}${r.gray_round ? `（观察轮 ${r.gray_round}）` : ''}</dd>
+      <dt>域</dt><dd class="mono">${esc(r.domain_id || '—')}</dd>
+      <dt>风险</dt><dd>${esc(r.risk_profile)}${r.protect_mark ? ' · 钉住保护' : ''}</dd>
+      <dt>哈希</dt><dd class="mono">${esc(r.hash || '—')}</dd>
+      <dt>来源</dt><dd>${esc(r.source_tag || '—')}</dd>
+      <dt>产出者</dt><dd class="mono">${esc(r.producer_agent_id || '—')}</dd>
+      <dt>建立</dt><dd>${esc(fmtTime(r.created_at))}</dd>
+      <dt>更新</dt><dd>${esc(fmtTime(r.updated_at))}</dd>
+    </dl>
+    <h3>正文</h3>
+    <textarea id="lib-text" ${canWrite() ? '' : 'disabled'}>${esc(r.text ?? '')}</textarea>
+    <h3>一跳关联（${edges.length}）</h3>
+    ${edges.length ? `<table><thead><tr><th>类型</th><th>另一端</th><th>说明</th></tr></thead><tbody>
+      ${edges.map((e) => `<tr>
+        <td><span class="badge" style="color:${EDGE_COLOR[e.type] ?? 'var(--muted)'}">${esc(EDGE_LABEL[e.type] ?? e.type)}</span></td>
+        <td class="mono" style="cursor:pointer" data-jump="${esc(other(e))}">${esc(other(e))}</td>
+        <td>${esc(e.note || e.reason || '—')}</td>
+      </tr>`).join('')}
+    </tbody></table>` : '<div class="muted" style="font-size:12px">无边。relations.json 为空，或 modules.graph 未开。</div>'}
+    <div class="actions">
+      <button class="act sm" data-op="edit" ${canWrite() ? '' : 'disabled'}>保存正文</button>
+      <button class="act ghost sm" data-op="quarantine" ${canWrite() ? '' : 'disabled'}>隔离</button>
+      <button class="act ghost sm" data-op="protect" ${canWrite() ? '' : 'disabled'}>钉住</button>
+      <button class="act ghost sm" data-op="deprecate" ${canWrite() ? '' : 'disabled'}>废弃</button>
+      <button class="act danger sm" data-op="delete" ${isAdmin() ? '' : 'disabled'} title="${isAdmin() ? '' : '需要 admin 角色，地址栏加 ?role=admin'}">删除</button>
+      <button class="act ghost sm" id="lib-to-gov">去治理页</button>
+    </div>
+    <div id="lib-op-out" style="margin-top:10px"></div>`
+  $('lib-to-gov')?.addEventListener('click', () => {
+    showPage('gov')
+    $('ch-target').value = r.mem_id
+    setTimeout(() => { doPreview() }, 60)
+  })
+  for (const b of $('lib-detail-bd').querySelectorAll('[data-op]')) {
+    b.addEventListener('click', () => libAct(b.dataset.op, r))
+  }
+  for (const td of $('lib-detail-bd').querySelectorAll('[data-jump]')) {
+    td.addEventListener('click', () => selectLibNode(td.dataset.jump))
+  }
+}
+
+/**
+ * 预检结果的统一渲染。
+ * promote 是跨文件写入（L3 项目 → L2 全局），diff 的 before/after 是整个 L2 文件全文，
+ * 直接铺出来会刷屏，也看不出"到底改了什么"。所以 promote 单独渲染：
+ * 只显示将要追加的那一行、目标文件、全局层占用比，以及被拦的原因。
+ */
+function previewHtml(pv) {
+  const bad = pv.risk_high === true || pv.ok === false
+  const head = `
+    <div class="gate ${bad ? 'bad' : ''}">
+      ${esc(pv.action)} · 需确认级别 ${esc(pv.confirm_level_needed ?? '—')}${pv.admin_only ? ' · 仅管理员' : ''}
+      ${pv.gates?.length ? ` · 闸门 ${esc(pv.gates.join('/'))}` : ''}
+      ${Array.isArray(pv.impact) && pv.impact.length ? ` · 影响 ${esc(pv.impact.map((i) => i.kind).join('/'))}` : ''}
+    </div>`
+
+  if (pv.action !== 'promote') {
+    return head + `<pre>${esc(JSON.stringify(pv.diff ?? {}, null, 2))}</pre>`
+  }
+
+  const p = pv.promote ?? {}
+  const blocked = pv.blocked
+  const reasonText = {
+    only_l3_to_l2: '只有 L3 项目条目能提升（L1/L2 已在全局，L4 是流水账）',
+    cross_domain_promote_denied: '不能跨项目直接提升，先切到该项目的域',
+    already_promoted: '这条已经提升过了',
+    body_exists_in_l2: '全局层已有同样内容，无需重复',
+    l2_full: '全局层条数已满，先清理再提',
+    empty_body: '正文为空，不能提升',
+    target_not_found: '找不到目标条目',
+  }[blocked?.reason] ?? blocked?.reason ?? ''
+
+  return head + `
+    <div style="margin:8px 0;font-size:12px;line-height:1.9">
+      <div>提升方向：<b>${esc(p.from_layer ?? '—')}</b> → <b>L2 全局</b>（域 <span class="mono">${esc(p.to_domain ?? 'g')}</span>）</div>
+      <div>目标文件：<span class="mono">${esc(p.l2_file ?? '—')}</span></div>
+      <div>全局层占用：<b>${esc(p.l2_count ?? 0)}</b> / ${esc(p.l2_max ?? '—')} 条${p.delta?.tokens ? ` · 约 ${esc(p.delta.tokens)} tokens` : ''}</div>
+      ${p.append ? `<div style="margin-top:6px">将追加这一行：</div><pre style="white-space:pre-wrap">${esc(p.append)}</pre>` : ''}
+      ${blocked ? `<div class="gate bad" style="margin-top:6px">被拦：${esc(blocked.code ?? '')} · ${esc(reasonText)}</div>` : ''}
+    </div>`
+}
+
+/** 条目上的一次写操作：先 preview 出闸门与差异，再让用户点执行。 */
+async function libAct(action, row) {
+  const out = $('lib-op-out')
+  const content = $('lib-text')?.value ?? ''
+  const opId = `ui-${Date.now().toString(36)}`
+  const level = CONFIRM_MATRIX[action] ?? 2
+  const pv = await safe('预检', () => call('mem:preview', { action, target: row.mem_id, content, opId }))
+  if (!pv) return
+  const blocked = pv.ok === false
+  out.innerHTML = `
+    ${previewHtml(pv)}
+    <div class="row" style="margin-top:8px">
+      <button class="act sm" id="lib-do" ${blocked || !canWrite() ? 'disabled' : ''}>确认执行</button>
+      <span class="muted" style="font-size:12px">op ${esc(opId)}</span>
+    </div>`
+  $('lib-do').addEventListener('click', async () => {
+    const res = await safe('执行', () => call('mem:apply', {
+      action, target: row.mem_id, content, opId,
+      confirmLevel: pv.confirm_level_needed ?? level,
+      expectedHash: pv.expected_hash ?? undefined,
+    }))
+    if (res) {
+      toast(`已执行 ${action}：${row.mem_id}`)
+      await loadLib()
+    }
+  })
+}
+
+async function loadLib() {
+  const limit = Number($('lib-limit').value) || 200
+  $('lib-cards').innerHTML = '<div class="empty">加载中…</div>'
+  const d = await safe('读节点', () => call('mem:nodes', { limit }))
+  libState.rows = d?.rows ?? []
+  libState.offset = libState.rows.length
+  renderLibTree()
+  renderLibCards()
+}
+
+/** 追加下一页。mem:nodes 走 SQL OFFSET，按 updated_at DESC，所以追加不会重复也不会跳条。 */
+async function libMore() {
+  const limit = Number($('lib-limit').value) || 200
+  const btn = $('lib-more')
+  if (btn) btn.disabled = true
+  const d = await safe('读节点', () => call('mem:nodes', { limit, offset: libState.rows.length }))
+  const add = (d?.rows ?? []).filter((r) => !libState.rows.some((x) => x.mem_id === r.mem_id))
+  libState.rows = libState.rows.concat(add)
+  libState.offset = libState.rows.length
+  if (btn) btn.disabled = false
+  renderLibTree()
+  renderLibCards()
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 第2页 关系图谱（纯手写力导向，零依赖）
+// ══════════════════════════════════════════════════════════════════════════
+const gState = { nodes: [], edges: [], positions: new Map(), scale: 1, tx: 0, ty: 0, selected: null, raf: 0 }
+
+async function loadGraph() {
+  $('graph-stat').textContent = '加载中…'
+  const [nd, ed] = await Promise.all([
+    safe('读节点', () => call('mem:nodes', { limit: 300 })),
+    safe('读关联', () => call('mem:relations', { limit: 400 })),
+  ])
+  const nodes = nd?.rows ?? []
+  const edges = ed?.edges ?? []
+  gState.nodes = nodes.map((r) => ({ ...r }))
+  gState.edges = edges.filter((e) => e && e.from && e.to)
+  const missing = new Set()
+  const known = new Set(gState.nodes.map((n) => n.mem_id))
+  for (const e of gState.edges) { if (!known.has(e.from)) missing.add(e.from); if (!known.has(e.to)) missing.add(e.to) }
+  for (const id of missing) gState.nodes.push({ mem_id: id, layer: '?', text: '（未在条目列表中的节点）', risk_profile: 0, status: 'unknown' })
+  // 空图不是"没数据"，而是"没产边"。以前只报 0 边，用户不知道是模块关着还是真没抽到关系。
+  const diag = ed?.diag ?? null
+  const bt = ed?.by_type ?? {}
+  if (!gState.edges.length) {
+    const graphOn = HEALTH?.modules?.graph === true
+    const head = graphOn
+      ? '图谱模块已开，但这一轮没产边'
+      : '<b>modules.graph 当前为关闭</b>，关系不会写入'
+    const why = diag
+      ? `已比对 ${diag.layer_pairs ?? 0} 对同层条目，最高相似度 ${diag.max_similarity ?? 0}（同义 ≥${diag.sim_synonym ?? 0.6} / 冲突 ≥${diag.sim_conflict ?? 0.85}），active ${diag.active_nodes ?? 0} 条`
+      : '还没有关系快照（关系在 graph 模块 init 时生成）'
+    $('graph-stat').innerHTML = `${gState.nodes.length} 节点 / 0 边 —— ${head}。${why}。`
+  } else {
+    $('graph-stat').textContent = `${gState.nodes.length} 节点 / ${gState.edges.length} 边（同义 ${bt.synonym ?? 0} / 依赖 ${bt.depends ?? 0} / 冲突 ${bt.conflict ?? 0} / 候选升级 ${bt.promote_candidate ?? 0}）`
+  }
+  layoutGraph()
+  drawGraph()
+}
+
+/** 重建关系快照。关系是派生数据，随时可复算；用户改完条目不必等下次启动。 */
+async function rebuildGraph() {
+  const btn = $('g-rebuild')
+  if (btn) btn.disabled = true
+  try {
+    const r = await call('mem:graphRebuild')
+    const d = r?.diag ?? {}
+    toast(`已重建：${r?.total ?? 0} 条边，比对 ${d.layer_pairs ?? 0} 对，最高相似度 ${d.max_similarity ?? 0}`)
+  } catch (e) {
+    toast(`重建失败：${e.message}`, true)
+  } finally {
+    if (btn) btn.disabled = false
+  }
+  await loadGraph()
+}
+
+function layoutGraph() {
+  const W = 1200, H = 720
+  const ns = gState.nodes
+  const n = ns.length
+  const pos = gState.positions
+  pos.clear()
+  if (!n) return
+  const idx = new Map()
+  ns.forEach((node, i) => {
+    const a = (i / n) * Math.PI * 2
+    const r = 210 + ((i * 37) % 90)
+    pos.set(node.mem_id, { x: W / 2 + Math.cos(a) * r, y: H / 2 + Math.sin(a) * r, vx: 0, vy: 0 })
+    idx.set(node.mem_id, i)
+  })
+  const edges = gState.edges.filter((e) => pos.has(e.from) && pos.has(e.to))
+  const k = Math.sqrt((W * H) / Math.max(n, 1)) * 0.42
+  const iter = n > 180 ? 140 : 240
+  for (let it = 0; it < iter; it++) {
+    const t = (1 - it / iter) * k * 0.9 + 1
+    const arr = ns.map((x) => pos.get(x.mem_id))
+    // 斥力
+    for (let i = 0; i < n; i++) {
+      const a = arr[i]
+      for (let j = i + 1; j < n; j++) {
+        const b = arr[j]
+        let dx = a.x - b.x, dy = a.y - b.y
+        let d2 = dx * dx + dy * dy
+        if (d2 < 1) { dx = (Math.random() - .5) * 2; dy = (Math.random() - .5) * 2; d2 = 1 }
+        const d = Math.sqrt(d2)
+        const f = (k * k) / d2
+        const ux = (dx / d) * f, uy = (dy / d) * f
+        a.x += ux; a.y += uy; b.x -= ux; b.y -= uy
+      }
+    }
+    // 引力（边）
+    for (const e of edges) {
+      const a = pos.get(e.from), b = pos.get(e.to)
+      const dx = a.x - b.x, dy = a.y - b.y
+      const d = Math.sqrt(dx * dx + dy * dy) || 1
+      const f = (d * d) / k
+      const ux = (dx / d) * f * 0.06, uy = (dy / d) * f * 0.06
+      a.x -= ux; a.y -= uy; b.x += ux; b.y += uy
+    }
+    // 边界 + 阻尼
+    for (const a of arr) {
+      a.x += (W / 2 - a.x) * 0.004
+      a.y += (H / 2 - a.y) * 0.004
+      a.x = Math.max(40, Math.min(W - 40, a.x))
+      a.y = Math.max(40, Math.min(H - 40, a.y))
+    }
+    void t
+  }
+}
+
+function visibleGraph() {
+  const layer = $('g-layer').value
+  const type = $('g-type').value
+  const riskMin = Number($('g-risk').value) || 0
+  const nodes = gState.nodes.filter((n) => (!layer || n.layer === layer) && Number(n.risk_profile ?? 0) >= riskMin)
+  const keep = new Set(nodes.map((n) => n.mem_id))
+  const edges = gState.edges.filter((e) => (!type || e.type === type) && keep.has(e.from) && keep.has(e.to))
+  return { nodes, edges }
+}
+
+function drawGraph() {
+  const svg = $('graph')
+  const { nodes, edges } = visibleGraph()
+  const pos = gState.positions
+  const parts = []
+  const isDark = matchMedia('(prefers-color-scheme: dark)').matches
+  const labelColor = isDark ? '#8b949e' : '#6b7280'
+  const adj = new Map()
+  for (const e of edges) {
+    adj.set(e.from, (adj.get(e.from) ?? 0) + 1)
+    adj.set(e.to, (adj.get(e.to) ?? 0) + 1)
+  }
+  parts.push(`<g transform="translate(${gState.tx},${gState.ty}) scale(${gState.scale})">`)
+  for (const e of edges) {
+    const a = pos.get(e.from), b = pos.get(e.to)
+    if (!a || !b) continue
+    const stroke = EDGE_COLOR[e.type] || (isDark ? '#30363d' : '#d8dee4')
+    const dash = e.type === 'conflict' ? ' stroke-dasharray="5 4"' : ''
+    parts.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${stroke}" stroke-opacity=".55" stroke-width="1.4"${dash}><title>${esc(EDGE_LABEL[e.type] ?? e.type)}</title></line>`)
+  }
+  for (const n of nodes) {
+    const p = pos.get(n.mem_id)
+    if (!p) continue
+    const r = Math.min(16, 6 + (adj.get(n.mem_id) ?? 0) * 1.6)
+    const col = n.layer === 'L1' ? 'var(--l1)' : n.layer === 'L2' ? 'var(--l2)' : n.layer === 'L3' ? 'var(--l3)' : n.layer === 'L4' ? 'var(--l4)' : 'var(--muted)'
+    const sel = gState.selected === n.mem_id
+    parts.push(`<g class="gnode" data-id="${esc(n.mem_id)}" style="cursor:pointer">
+      ${sel ? `<circle cx="${p.x}" cy="${p.y}" r="${r + 6}" fill="none" stroke="${col}" stroke-width="1.2" stroke-opacity=".8"/>` : ''}
+      <circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${col}" fill-opacity="${sel ? 1 : .78}" stroke="${isDark ? '#0d1117' : '#fff'}" stroke-width="1.2"/>
+      <title>${esc(String(n.text ?? '').slice(0, 120))}</title>
+      ${nodes.length <= 90 || sel ? `<text x="${p.x}" y="${p.y + r + 11}" text-anchor="middle" font-size="9.5" fill="${labelColor}">${esc(String(n.text ?? '').slice(0, 12))}</text>` : ''}
+    </g>`)
+  }
+  parts.push('</g>')
+  svg.innerHTML = parts.join('')
+  for (const g of svg.querySelectorAll('.gnode')) {
+    g.addEventListener('click', (ev) => { ev.stopPropagation(); showGraphNode(g.dataset.id) })
+  }
+}
+
+function showGraphNode(id) {
+  gState.selected = id
+  drawGraph()
+  const n = gState.nodes.find((x) => x.mem_id === id)
+  const { edges } = visibleGraph()
+  const mine = edges.filter((e) => String(e.from) === String(id) || String(e.to) === String(id))
+  $('g-detail').innerHTML = n ? `
+    <div class="badge ${esc(String(n.layer).toLowerCase())}">${esc(n.layer)} ${esc(LAYER_NAME[n.layer] ?? '')}</div>
+    <div class="mono muted" style="font-size:11px;margin:6px 0">${esc(n.mem_id)}</div>
+    <div style="font-size:12.5px;line-height:1.6;white-space:pre-wrap">${esc(String(n.text ?? ''))}</div>
+    <h3>邻居（${mine.length}）</h3>
+    ${mine.length ? `<table><tbody>${mine.map((e) => {
+      const o = String(e.from) === String(id) ? e.to : e.from
+      return `<tr><td><span class="badge" style="color:${EDGE_COLOR[e.type] ?? 'var(--muted)'}">${esc(EDGE_LABEL[e.type] ?? e.type)}</span></td>
+        <td class="mono" style="cursor:pointer" data-jump="${esc(o)}">${esc(o)}</td></tr>`
+    }).join('')}</tbody></table>` : '<div class="muted" style="font-size:12px">无邻居</div>'}
+    <div class="actions"><button class="act ghost sm" id="g-open-lib">在第1页打开</button></div>`
+    : '<div class="empty" style="padding:14px 4px">节点不存在</div>'
+  $('g-detail')?.querySelector('#g-open-lib')?.addEventListener('click', () => {
+    showPage('lib')
+    setTimeout(() => { if (libState.rows.some((r) => r.mem_id === id)) selectLibNode(id) }, 320)
+  })
+  for (const td of $('g-detail').querySelectorAll('[data-jump]')) {
+    td.addEventListener('click', () => showGraphNode(td.dataset.jump))
+  }
+}
+
+function bindGraphPanZoom() {
+  const svg = $('graph')
+  let drag = null
+  svg.addEventListener('mousedown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, tx: gState.tx, ty: gState.ty }
+    svg.classList.add('panning')
+  })
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return
+    gState.tx = drag.tx + (e.clientX - drag.x)
+    gState.ty = drag.ty + (e.clientY - drag.y)
+    drawGraph()
+  })
+  window.addEventListener('mouseup', () => { drag = null; svg.classList.remove('panning') })
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault()
+    const f = e.deltaY < 0 ? 1.12 : 0.89
+    gState.scale = Math.max(0.3, Math.min(3, gState.scale * f))
+    drawGraph()
+  }, { passive: false })
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 第3页 时间轴
+// ══════════════════════════════════════════════════════════════════════════
+async function loadTimeline() {
+  const limit = Number($('tl-limit').value) || 120
+  const sessionId = $('tl-session').value.trim()
+  $('tl-list').innerHTML = '<div class="empty">加载中…</div>'
+  const d = await safe('读轮次', () => call('mem:turns', { limit, sessionId }))
+  const rows = d?.rows ?? []
+  $('tl-sub').textContent = `共 ${d?.total ?? rows.length} 轮（显示最近 ${rows.length}）`
+  if (!rows.length) {
+    $('tl-list').innerHTML = '<div class="empty">还没有轮次记录。turns.jsonl 为空，说明写入链路尚未跑起来。</div>'
+    return
+  }
+  const days = new Map()
+  for (const r of rows) {
+    const day = dayOf(pickTs(r))
+    if (!days.has(day)) days.set(day, [])
+    days.get(day).push(r)
+  }
+  const html = []
+  for (const [day, list] of days) {
+    html.push(`<div class="tl-day"><div class="hd"><span class="d">${esc(day)}</span>
+      <span class="badge">${list.length} 轮</span></div>`)
+    for (const r of list) {
+      const tid = r.turn_id ?? r.turnId ?? r.id ?? ''
+      const wrote = r.written ?? r.write_count ?? r.injected ?? null
+      const layer = r.layer ?? r.target_layer ?? ''
+      html.push(`<div class="turn">
+        <div class="box" data-turn="${esc(tid)}">
+          <div class="top row" style="margin:0 0 4px">
+            <span class="badge">${esc(shortHash(tid))}</span>
+            ${Array.isArray(r.op_ids) && r.op_ids.length ? `<span class="badge">${esc(r.op_ids.length)} 次治理操作</span>` : ''}
+            <span class="muted" style="font-size:11px">${esc(fmtTime(pickTs(r)))}</span>
+            <span class="muted mono" style="font-size:11px">${esc(r.session_id ?? '')}</span>
+          </div>
+          <div class="chain">
+            <div class="step"><b>会话</b>${esc(String(r.session_id ?? '—').slice(0, 24))}</div>
+            <div class="arrow">→</div>
+            <div class="step"><b>注入 / 过滤</b>${esc(r.injected_count ?? 0)} / ${esc(r.filtered_count ?? 0)}</div>
+            <div class="arrow">→</div>
+            <div class="step"><b>预算</b>${esc(r.budget_used ?? 0)} / ${esc(r.budget_cap ?? 0)}</div>
+          </div>
+        </div>
+      </div>`)
+    }
+    html.push('</div>')
+  }
+  $('tl-list').innerHTML = html.join('')
+  for (const box of $('tl-list').querySelectorAll('[data-turn]')) {
+    box.addEventListener('click', () => openTurn(box.dataset.turn))
+  }
+}
+
+async function openTurn(turnId) {
+  $('tl-detail-id').textContent = turnId || '—'
+  $('tl-detail').innerHTML = '<div class="empty">读取中…</div>'
+  const d = await safe('读轮次明细', () => call('mem:turnDetail', { turnId }))
+  if (!d) { $('tl-detail').innerHTML = '<div class="empty">读取失败</div>'; return }
+  const cands = d.candidates ?? d.rows ?? []
+  $('tl-detail').innerHTML = `
+    <dl class="kv">
+      <dt>轮次</dt><dd class="mono">${esc(turnId)}</dd>
+      <dt>会话</dt><dd class="mono">${esc(d.session_id ?? '—')}</dd>
+      <dt>时间</dt><dd>${esc(fmtTime(pickTs(d)))}</dd>
+      <dt>注入</dt><dd>${esc(JSON.stringify(d.injected ?? d.inject ?? '—'))}</dd>
+      <dt>过滤原因</dt><dd>${esc(String(d.filtered ?? d.filter_reason ?? '—'))}</dd>
+    </dl>
+    <h3>候选（${cands.length}）</h3>
+    ${cands.length ? `<table><thead><tr><th>候选</th><th>分</th><th>结论</th></tr></thead><tbody>
+      ${cands.map((c) => `<tr>
+        <td class="mono">${esc(c.mem_id ?? c.id ?? '—')}</td>
+        <td>${esc(c.score ?? c.total ?? '—')}</td>
+        <td>${esc(c.decision ?? c.result ?? c.reason ?? '—')}</td>
+      </tr>`).join('')}</tbody></table>` : '<div class="muted" style="font-size:12px">无候选记录</div>'}
+    <h3>原始返回</h3>
+    <pre>${esc(JSON.stringify(d, null, 2))}</pre>`
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 第4页 治理
+// ══════════════════════════════════════════════════════════════════════════
+let todoTab = ''
+let pendingApply = null
+
+function buildTodoTabs() {
+  const box = $('todo-tabs')
+  box.innerHTML = ''
+  for (const [k, label] of TODO_TABS) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.textContent = label
+    b.setAttribute('aria-selected', String(todoTab === k))
+    b.addEventListener('click', () => { todoTab = k; buildTodoTabs(); loadTodos() })
+    box.appendChild(b)
+  }
+}
+
+async function loadTodos() {
+  $('todo-bd').innerHTML = '<div class="empty">加载中…</div>'
+  // tab 为空表示"全部"。后端只认六个具体值，传空串会被判 E_SCHEMA，
+  // 以前靠 GET 丢参侥幸躲过，改 POST 后必须在前端清洗。
+  const d = await safe('读待办', () => call('mem:todos', todoTab ? { tab: todoTab, limit: 200 } : { limit: 200 }))
+  const rows = d?.todos ?? []
+  $('todo-count').textContent = `${rows.length} 项`
+  if (!rows.length) { $('todo-bd').innerHTML = '<div class="empty">这一类没有待办</div>'; return }
+  $('todo-bd').innerHTML = `<table><thead><tr><th>类型</th><th>条目</th><th>原因</th><th>风险</th><th>操作</th></tr></thead><tbody>
+    ${rows.map((t) => `<tr>
+      <td>${esc(t.kind)}</td>
+      <td class="mono">${esc(t.mem_id)}</td>
+      <td>${esc(t.reason ?? '—')}</td>
+      <td>${esc(t.risk ?? '—')}</td>
+      <td><button class="act ghost sm" data-send="${esc(t.mem_id)}" data-kind="${esc(t.kind)}">送去预检</button></td>
+    </tr>`).join('')}</tbody></table>`
+  for (const b of $('todo-bd').querySelectorAll('[data-send]')) {
+    b.addEventListener('click', () => {
+      $('ch-target').value = b.dataset.send
+      const map = { merge_candidate: 'merge', conflict_handle: 'edit', invalid_candidate: 'deprecate', promote_candidate: 'promote', observe_review: 'mark_observe' }
+      const act = map[b.dataset.kind]
+      if (!act) {
+        // 高危条目没有"默认动作"：硬填 edit 会带着空正文去写，等于提交一个空改动。
+        toast('高危条目：先在下拉里选处置方式（deprecate / arbitrate / edit），再点预检', true)
+        return
+      }
+      $('ch-act').value = act
+      doPreview()
+    })
+  }
+}
+
+async function loadGovKpi() {
+  const [h, t, o] = await Promise.all([
+    safe('读 health', () => call('mem:health')),
+    safe('读待办', () => call('mem:todos', { limit: 200 })),
+    safe('读撤销栈', () => call('mem:opsRecent', { count: 50 })),
+  ])
+  HEALTH = h
+  const todos = t?.todos ?? []
+  const kv = [
+    ['健康', h ? (h.status === 'ok' ? '正常' : String(h.status ?? '异常')) : '未取到'],
+    ['待办', todos.length],
+    ['撤销栈', `${o?.rows?.length ?? 0}/${o?.stack_size ?? 50}`],
+    ['冻结', h?.frozen === true ? '已冻结' : h && 'frozen' in h ? '未冻结' : '—'],
+  ]
+  $('gov-kpi').innerHTML = kv.map(([k, v]) => `<div class="c"><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('')
+  const wOff = h?.write_enabled === false
+  $('gov-state').innerHTML = `
+    ${wOff ? `<div class="gate bad" style="margin-bottom:8px">写开关关闭（auto/config.json 的 console.write_enabled=false）：所有写操作都会被拒为 E_FROZEN，与"冻结"无关。改成 true 后重启 DSH 生效。</div>` : ''}
+    <dl class="kv">
+      <dt>写入开关</dt><dd>${h?.write_enabled === undefined ? '—' : (h.write_enabled ? 'true（可写）' : 'false（只读）')}</dd>
+      <dt>冻结</dt><dd>${esc(String(h?.frozen ?? '—'))}</dd>
+      <dt>图谱模块</dt><dd>${esc(String(h?.modules?.graph ?? '—'))}</dd>
+      <dt>索引大小</dt><dd>${esc(String(h?.indexBytes ?? h?.index?.bytes ?? '—'))}</dd>
+    </dl>
+    <div class="hr"></div>
+    <pre>${esc(JSON.stringify(h ?? {}, null, 2))}</pre>`
+}
+
+async function doPreview() {
+  const action = $('ch-act').value
+  const target = $('ch-target').value.trim()
+  const content = $('ch-content').value
+  const out = $('ch-out')
+  if (!target) { toast('先填目标 mem_id', true); return }
+  const opId = `ui-${Date.now().toString(36)}`
+  const pv = await safe('预检', () => call('mem:preview', { action, target, content, opId }))
+  if (!pv) return
+  pendingApply = { action, target, content, opId, level: pv.confirm_level_needed ?? CONFIRM_MATRIX[action] ?? 2 }
+  out.innerHTML = previewHtml(pv)
+  $('ch-apply').disabled = !canWrite() || pv.ok === false
+}
+
+async function doApply() {
+  if (!pendingApply) return
+  const { action, target, content, opId, level } = pendingApply
+  const res = await safe('执行', () => call('mem:apply', { action, target, content, opId, confirmLevel: level }))
+  if (res) {
+    toast(`已执行 ${action}：${target}`)
+    $('ch-apply').disabled = true
+    loadOps(); loadTodos(); loadGovKpi()
+  }
+}
+
+async function loadOps() {
+  const d = await safe('读撤销栈', () => call('mem:opsRecent', { count: 50 }))
+  const rows = d?.rows ?? []
+  $('ops-size').textContent = `${rows.length} 条`
+  if (!rows.length) { $('ops-bd').innerHTML = '<div class="empty">栈是空的</div>'; return }
+  $('ops-bd').innerHTML = `<table><thead><tr><th>动作</th><th>目标</th><th>变更</th><th>时间</th><th></th></tr></thead><tbody>
+    ${rows.map((r) => `<tr>
+      <td>${esc(r.action ?? '—')}</td>
+      <td class="mono">${esc(r.mem_id ?? r.target ?? '—')}</td>
+      <td class="mono">${esc(shortHash(r.prev_hash))} → ${esc(shortHash(r.hash))}</td>
+      <td>${esc(fmtTime(pickTs(r)))}</td>
+      <td><button class="act ghost sm" data-undo="${esc(r.op_id ?? r.opId ?? '')}" ${canWrite() ? '' : 'disabled'}>撤销</button></td>
+    </tr>`).join('')}</tbody></table>`
+  for (const b of $('ops-bd').querySelectorAll('[data-undo]')) {
+    b.addEventListener('click', async () => {
+      const opId = b.dataset.undo
+      if (!opId) return
+      const r = await safe('撤销', () => call('mem:opsUndo', { opId }))
+      if (r) { toast('已撤销'); loadOps(); loadTodos() }
+    })
+  }
+}
+
+function loadGov() {
+  buildTodoTabs()
+  loadGovKpi()
+  loadTodos()
+  loadOps()
+  loadAdvice()
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 治理页 · 自动晋升与配置建议（D-43）
+// ══════════════════════════════════════════════════════════════════════════
+
+/** 值渲染：对象/数组压成一行，便于在表格里对比"现值 → 目标值"。 */
+function fmtVal(v) {
+  if (v === null || v === undefined) return '—'
+  if (typeof v === 'object') {
+    const s = JSON.stringify(v)
+    return s.length > 60 ? s.slice(0, 57) + '…' : s
+  }
+  return String(v)
+}
+
+async function loadAdvice() {
+  const bd = $('adv-bd')
+  try {
+    const d = await call('mem:advisory')
+    $('adv-count').textContent = `${d.signed}/${d.executable} 已签`
+    const rows = d.items ?? []
+    if (!rows.length) { bd.innerHTML = '<div class="empty">没有建议</div>'; return }
+    bd.innerHTML = `<table><thead><tr><th>建议</th><th>现值</th><th>目标</th><th>签名</th><th></th></tr></thead><tbody>${
+      rows.map((it) => {
+        let btns
+        if (it.executable === false) btns = '<span class="muted" style="font-size:12px">不可执行</span>'
+        else if (it.applied) btns = `<span class="chip active">已应用</span>`
+        else btns = `<button class="act ghost sm" data-adv-sign="${esc(it.id)}"${it.signed_user || !canWrite() ? ' disabled' : ''}>签名</button>
+          <button class="act sm" data-adv-apply="${esc(it.id)}"${it.can_apply ? '' : ' disabled'}>应用</button>`
+        return `<tr>
+          <td><b>${esc(it.title)}</b><div class="muted" style="font-size:12px;line-height:1.5">${esc(it.why || '')}</div></td>
+          <td class="mono">${esc(fmtVal(it.current))}</td>
+          <td class="mono">${esc(fmtVal(it.proposed))}</td>
+          <td>${it.signed_user ? '人签 ✓' : '<span class="muted">未签</span>'}</td>
+          <td style="white-space:nowrap">${btns}</td></tr>`
+      }).join('')
+    }</tbody></table>`
+    bd.querySelectorAll('[data-adv-sign]').forEach((el) => el.addEventListener('click', async () => {
+      try {
+        await call('mem:advisorySign', { id: el.dataset.advSign })
+        toast('已签（人签）。再点「应用」由系统复算并落盘')
+        loadAdvice()
+      } catch (e) { toast(`签名失败：${e.message}`, true) }
+    }))
+    bd.querySelectorAll('[data-adv-apply]').forEach((el) => el.addEventListener('click', async () => {
+      if (!confirm(`应用建议「${el.dataset.advApply}」？会改 toolrouter/config.json，可用撤销栈原样退回。`)) return
+      try {
+        const r = await call('mem:advisoryApply', { id: el.dataset.advApply })
+        toast(r.noop ? '已经是目标值，无需改动' : `已应用（${r.op_id}）`)
+        loadAdvice()
+        loadOps()
+      } catch (e) { toast(`应用失败：${e.message}`, true) }
+    }))
+  } catch (e) {
+    bd.innerHTML = `<div class="empty">读建议失败：${esc(e.message)}</div>`
+  }
+}
+
+async function runAutoPromote(dry) {
+  const out = $('ap-out')
+  out.innerHTML = '<div class="muted">执行中…</div>'
+  try {
+    const r = await call('mem:autoPromote', dry ? { dryRun: true } : { max: 3 })
+    if (r.dry_run) {
+      out.innerHTML = `<div>可晋升 <b>${r.ready}</b> 条（观察复核共 ${r.scanned} 条）</div>` +
+        ((r.would ?? []).length
+          ? `<ul class="mono" style="font-size:12px">${r.would.map((w) => `<li>${esc(w.mem_id)}</li>`).join('')}</ul>`
+          : '<div class="muted" style="font-size:12px">没有达标的条目</div>')
+      return
+    }
+    out.innerHTML = `<div>已晋升 <b>${r.promoted}</b> 条 / 可晋升 ${r.ready}</div>` +
+      ((r.items ?? []).length
+        ? `<ul class="mono" style="font-size:12px">${r.items.map((i) => `<li>${esc(i.mem_id)} ${i.ok ? '✓ ' + esc(i.op_id) : '✗ ' + esc(i.error)}</li>`).join('')}</ul>`
+        : '')
+    loadOps(); loadTodos(); loadGovKpi()
+  } catch (e) {
+    out.innerHTML = `<div class="err">${esc(e.message)}</div>`
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 第5页 配置（只读快照）
+// ══════════════════════════════════════════════════════════════════════════
+async function loadConf() {
+  $('conf-kv').innerHTML = '<div class="empty">读取中…</div>'
+  const h = await safe('读 health', () => call('mem:health'))
+  if (!h) { $('conf-kv').innerHTML = '<div class="empty">health 未返回</div>'; return }
+  $('conf-raw').textContent = JSON.stringify(h, null, 2)
+  $('conf-raw-at').textContent = new Date().toLocaleTimeString()
+  const g = (path, dflt = '—') => {
+    let cur = h
+    for (const k of path.split('.')) { if (cur == null || typeof cur !== 'object') return dflt; cur = cur[k] }
+    return cur === undefined || cur === null ? dflt : cur
+  }
+  const kb = (n) => (Number(n) >= 1048576 ? `${(Number(n) / 1048576).toFixed(1)} MB` : `${Math.round(Number(n) / 1024)} KB`)
+  const rows = [
+    ['插件', g('plugin')], ['运行域', g('domain_id')],
+    ['域模式', g('domain_mode')], ['工作区', g('domain_workspace')],
+    ['通道数', g('channel_count')],
+    ['索引行数', g('index_rows')], ['索引代数', g('index_generation')],
+    ['索引字节', h.index_bytes === undefined ? '—' : kb(h.index_bytes)],
+    ['写入开关', g('write_enabled')], ['只读', h.read_only === true ? '是' : '否'],
+    ['冻结', g('frozen')], ['快路径', g('fastpath_enabled')],
+    ['图谱模块', g('modules.graph')], ['追踪模块', g('modules.trace')],
+    ['策展模块', g('modules.curator')], ['压缩模块', g('modules.compress')],
+    ['角色', ROLE], ['决策日志文件', g('decision_log_files')],
+  ]
+  $('conf-kv').innerHTML = `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="mono">${esc(String(v))}</dd>`).join('')}</dl>`
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 启动
+// ══════════════════════════════════════════════════════════════════════════
+async function boot() {
+  $('role-chip').textContent = `role: ${ROLE}`
+  buildTabs()
+  bindGraphPanZoom()
+
+  $('lib-refresh').addEventListener('click', loadLib)
+  $('lib-more').addEventListener('click', libMore)
+  $('lib-q').addEventListener('input', (e) => { libState.q = e.target.value; renderLibCards() })
+  $('lib-limit').addEventListener('change', loadLib)
+
+  $('g-layer').addEventListener('change', drawGraph)
+  $('g-type').addEventListener('change', drawGraph)
+  $('g-risk').addEventListener('input', (e) => { $('g-risk-v').textContent = e.target.value; drawGraph() })
+  $('g-relayout').addEventListener('click', () => { gState.scale = 1; gState.tx = 0; gState.ty = 0; layoutGraph(); drawGraph() })
+  $('g-rebuild').addEventListener('click', rebuildGraph)
+  $('g-reload').addEventListener('click', loadGraph)
+
+  $('tl-refresh').addEventListener('click', loadTimeline)
+  $('tl-limit').addEventListener('change', loadTimeline)
+
+  $('ch-preview').addEventListener('click', doPreview)
+  $('ch-apply').addEventListener('click', doApply)
+  $('todo-refresh').addEventListener('click', loadTodos)
+  $('ops-refresh').addEventListener('click', loadOps)
+  $('conf-reload').addEventListener('click', loadConf)
+  $('ap-dry').addEventListener('click', () => runAutoPromote(true))
+  $('ap-run').addEventListener('click', () => {
+    if (!confirm('执行自动晋升？每条都会进撤销栈，可逐条回退。')) return
+    runAutoPromote(false)
+  })
+  $('adv-refresh').addEventListener('click', loadAdvice)
+
+  const h = await safe('读 health', () => call('mem:health'))
+  HEALTH = h
+  const chip = $('health-chip')
+  if (h) {
+    chip.textContent = h.frozen === true ? '已冻结' : '通道在线'
+    chip.className = 'chip ' + (h.frozen === true ? 'quarantine' : 'active')
+  } else {
+    chip.textContent = '通道不可达'
+    chip.className = 'chip quarantine'
+  }
+  const want = new URLSearchParams(location.search).get('page')
+  const init = PAGES.some(([id]) => id === want) ? want : 'over'
+  showPage(init)
+}
+
+boot()
+</script>
+</body>
+</html>

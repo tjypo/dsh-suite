@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Motor de evolução (aprendizagem de competências e preferências) (v1.1)",
+    "description": "Registo de competências com índice vetorial, correspondência de competências com carregamento do corpo a pedido, recolha de sinais de preferência e aprendizagem indutiva, métricas de reutilização e diagnóstico, além de importação e exportação de pacotes de competências."
+  }
+}

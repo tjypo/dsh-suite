@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "记忆插件（v6.4）",
+    "description": "四层记忆存取、检索与注入、变更治理与审计、会话上下文压缩。单一插件包六模块：core / api / trace / graph / curator / compress。"
+  }
+}

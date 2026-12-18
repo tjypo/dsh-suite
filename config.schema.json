@@ -1,0 +1,117 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://local/dsh-suite/config.schema.json",
+  "title": "DSH 全家桶配置 schema（三单共用）",
+  "description": "校验 dataRoot 下三份磁盘配置：auto/config.json（记忆）、auto/toolrouter/config.json、auto/evolution/config.json。磁盘持久化形态为 snake_case（与 to_snake 一致）；patch 侧 camelCase 由宿主 Schemastery Config 校验，此处不重复。additionalProperties 保持 true：新增业务键不应被 schema 拦死。",
+  "version": 1,
+  "type": "object",
+  "required": ["$defs"],
+  "$defs": {
+    "toggle": {
+      "description": "模块开关：扁平布尔与施工单的 { enabled: true } 等价（由 shared/config.js#normalizeModules 归一）。",
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "properties": { "enabled": { "type": "boolean" } },
+          "required": ["enabled"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "embedMode": {
+      "type": "string",
+      "enum": ["hash-bow", "python-sidecar", "lexical-only"]
+    },
+    "console": {
+      "type": "object",
+      "properties": { "write_enabled": { "type": "boolean" } },
+      "additionalProperties": true
+    },
+    "fastpath": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "rule_version": { "type": ["string", "integer"] },
+        "judge_budget_ms": { "type": "number" },
+        "judge_hard_timeout_ms": { "type": "number" }
+      },
+      "additionalProperties": true
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "data_root": { "type": "string" },
+        "self_check_on_start": { "type": "boolean" },
+        "embed_mode": { "$ref": "#/$defs/embedMode" },
+        "modules": {
+          "type": "object",
+          "properties": {
+            "trace": { "$ref": "#/$defs/toggle" },
+            "graph": { "$ref": "#/$defs/toggle" },
+            "curator": { "$ref": "#/$defs/toggle" },
+            "compress": { "$ref": "#/$defs/toggle" }
+          },
+          "additionalProperties": true
+        },
+        "fastpath": { "$ref": "#/$defs/fastpath" },
+        "console": { "$ref": "#/$defs/console" },
+        "hardening": {
+          "type": "object",
+          "properties": {
+            "same_source_version_block": { "type": "boolean" },
+            "judge_divergence_max": { "type": "number" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "toolrouter": {
+      "type": "object",
+      "properties": {
+        "data_root": { "type": "string" },
+        "self_check_on_start": { "type": "boolean" },
+        "embed_mode": { "$ref": "#/$defs/embedMode" },
+        "modules": {
+          "type": "object",
+          "properties": {
+            "trace": { "$ref": "#/$defs/toggle" },
+            "board": { "$ref": "#/$defs/toggle" }
+          },
+          "additionalProperties": true
+        },
+        "fastpath": { "$ref": "#/$defs/fastpath" },
+        "console": { "$ref": "#/$defs/console" },
+        "rescreen": {
+          "type": "object",
+          "properties": { "enabled": { "type": "boolean" }, "mode": { "type": "string" } },
+          "additionalProperties": true
+        },
+        "pass_through": {
+          "type": "object",
+          "properties": { "auto": { "type": "boolean" }, "token_threshold": { "type": "number" } },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "evolve": {
+      "type": "object",
+      "properties": {
+        "data_root": { "type": "string" },
+        "self_check_on_start": { "type": "boolean" },
+        "embed_mode": { "$ref": "#/$defs/embedMode" },
+        "modules": {
+          "type": "object",
+          "properties": { "trace": { "$ref": "#/$defs/toggle" } },
+          "additionalProperties": true
+        },
+        "fastpath": { "$ref": "#/$defs/fastpath" },
+        "console": { "$ref": "#/$defs/console" },
+        "precip_api_enabled": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    }
+  }
+}
